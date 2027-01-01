@@ -52,6 +52,7 @@ local record controls
       spots: {board.Spot} -- legal spots for this chunk and rotation, along the back wall
       pick: integer -- the spot in use, or nil when the chunk fits nowhere
       along: number -- while the left stick places: how far along the back wall, 0..1
+      cursor: board.Point -- while the mouse aims: where it points, on the lattice
       shape: board.Shape
       cells: {board.Tri} -- the aim's triangles (or where it would be, if it fits nowhere)
       ghost: sim.Ghost
@@ -116,11 +117,83 @@ function controls.intent(aim: controls.Aim): sim.Intent
    return { slot = aim.slot, turn = aim.turn, prefer = aim.prefer, want = aim.want, count = aim.count }
 end
 
+--- Squared distances for the mouse are in Eisenstein norm, where a triangle's
+--- side squared is 3. A shot reaches the cursor if its chunk's centre passes
+--- within half a side of it.
+local REACH <const> = 3 / 4
+--- Closer together than this, two shots' misses are the same: rounding.
+local SAME <const> = 1e-6
+
+--- The squared distance from `at` to the path of a chunk centred on (a, b)
+--- fired along board heading `h`: to the centre itself if `at` is behind it.
+local function miss(a: number, b: number, h: integer, at: board.Point): number
+   local s = board.STEPS[h]
+   local x, y = at.a - a, at.b - b
+   if 2 * (x * s.a + y * s.b) - x * s.b - y * s.a < 0 then return x * x - x * y + y * y end
+   local cross = x * s.b - y * s.a
+   return cross * cross / 4
+end
+
+--- Of `spots`, the triangles of the one whose shot on the seat's heading `n`
+--- passes nearest the cursor, and whether that reaches it. Of several on the
+--- same path it's the one nearest where the aim was. Friendly fire is out.
+local function nearest_shot(state: sim.State, seat: Seat, shape: board.Shape, spots: {board.Spot}, n: integer): {board.Tri}, boolean
+   local aim, B = seat.aim, state.board
+   local h = board.HEADINGS[seat.player][n]
+   local best: {board.Tri}
+   local least, moved = math.huge, math.huge
+   for _, spot in ipairs(spots) do
+      local cells = board.place(B, shape, spot.x, spot.y)
+      local c = sim.centre(B, cells)
+      local a, b = c.a / #cells, c.b / #cells
+      local d = miss(a, b, h, aim.cursor)
+      local far = 0.0
+      if aim.want then
+         local x, y = a - aim.want.a / aim.count, b - aim.want.b / aim.count
+         far = x * x - x * y + y * y
+      end
+      if (d < least - SAME or (d <= least + SAME and far < moved)) and not sim.friendly(state, seat.player, cells, h) then
+         best, least, moved = cells, d, far
+      end
+   end
+   return best, least <= REACH + SAME
+end
+
+--- Point the aim at the cursor. The heading in use stays if any shot along
+--- it reaches; if none does, it changes to one that can. Your own last chunk
+--- on its way out doesn't count against a heading: the aim waits for it. If
+--- nothing reaches, the heading stays and the shot passes as near as it can.
+local function follow_cursor(state: sim.State, seat: Seat)
+   local aim, p = seat.aim, seat.player
+   local chunk = state.players[p].bank[aim.slot]
+   if not chunk then return end
+   local shape = board.shape(state.board, bc.rotate(chunk, aim.turn))
+   local spots = sim.placements(state, p, shape)
+   local cells, reaches = nearest_shot(state, seat, shape, spots, aim.prefer)
+   if not reaches then
+      local later, will = nearest_shot(state, seat, shape, sim.placements(state, p, shape, true), aim.prefer)
+      if will then
+         cells = later
+      else
+         for _, n in ipairs({ 2, 1, 3 }) do
+            local other, can = nearest_shot(state, seat, shape, spots, n)
+            if can then
+               aim.prefer, cells = n, other
+               break
+            end
+         end
+      end
+   end
+   if cells then aim.want, aim.count = sim.centre(state.board, cells), #cells end
+end
+
 --- Recompute a human's aim against the board as it is now: the rules'
---- `settle`, except that while the left stick places, it picks the spot.
+--- `settle`, except that while the left stick places, it picks the spot, and
+--- while the mouse aims, the cursor does.
 local function refresh_aim(state: sim.State, seat: Seat)
    local aim, p = seat.aim, seat.player
    if not aim or not state.players[p].alive then return end
+   if aim.cursor then follow_cursor(state, seat) end
    local along = aim.along
    local s = sim.settle(state, p, controls.intent(aim), along and function(n: integer): integer return along_pick(along, n) end)
    aim.shape, aim.spots, aim.pick, aim.heading = s.shape, s.spots, s.pick, s.heading
@@ -135,9 +208,23 @@ end
 
 --- Step the aim's heading `by` (1 or 2, i.e. -1) round its three, past any
 --- that would be friendly fire from where it is, and prefer it from now on.
+--- While the mouse aims, it's the next that reaches the cursor; if no other
+--- does, the cursor lets go until it next moves.
 local function turn_heading(state: sim.State, seat: Seat, by: integer)
    local aim = seat.aim
    local n = aim.heading
+   if aim.cursor and aim.pick then
+      local spots = sim.placements(state, seat.player, aim.shape)
+      for _ = 1, 2 do
+         n = (n + by - 1) % 3 + 1
+         local _, can = nearest_shot(state, seat, aim.shape, spots, n)
+         if can then
+            aim.prefer = n
+            return
+         end
+      end
+      aim.cursor, n = nil, aim.heading
+   end
    for _ = 1, 2 do
       n = (n + by - 1) % 3 + 1
       if not aim.pick or not friendly(state, seat, n) then
@@ -152,6 +239,7 @@ local function choose_spot(state: sim.State, seat: Seat, i: integer)
    local aim = seat.aim
    local s = aim.spots[i]
    if not s then return end
+   aim.cursor = nil -- until the mouse next moves
    local cells = board.place(state.board, aim.shape, s.x, s.y)
    aim.want, aim.count = sim.centre(state.board, cells), #cells
    refresh_aim(state, seat)
@@ -185,6 +273,13 @@ end
 --- Bots keep their plan and check it when their clock runs out.
 function controls.update(state: sim.State, seat: Seat)
    if seat.aim then refresh_aim(state, seat) end
+end
+
+--- The mouse moved to `at`, on the lattice: aim there until something else does.
+function controls.point_at(state: sim.State, seat: Seat, at: board.Point)
+   if not seat.aim then return end
+   seat.aim.cursor = at
+   refresh_aim(state, seat)
 end
 
 --- The seat's shot as its clock runs out, or nil when nothing it has fits.
@@ -256,6 +351,12 @@ local BUTTONS <const>: {string: Action} = {
 --- The action a keyboard key asks for, if any.
 function controls.key_action(key: string): Action
    return KEYS[key]
+end
+
+--- The action a mouse wheel movement asks for, if any: forward (positive)
+--- rotates left, back rotates right, once however far it went.
+function controls.wheel_action(y: number): Action
+   return y > 0 and "turn_ccw" or y < 0 and "turn_cw" or nil
 end
 
 --- The action a gamepad button asks for, if any.
@@ -465,11 +566,12 @@ end
 local function legend_here(kind: controls.Kind): {{string, string}}
    if kind == "keys" then
       return {
+         { "Mouse", "aim" },
+         { "Wheel / Q E", "rotate" },
+         { "Click / Space", "fire now" },
          { "Z / C", "take the left / right chunk" },
-         { "Q / E", "rotate" },
          { "Left Right / A D", "slide" },
          { "Up Down / Tab", "heading" },
-         { "Space / Enter", "fire now" },
       }
    elseif kind == "pad" then
       return {

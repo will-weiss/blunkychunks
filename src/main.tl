@@ -84,6 +84,7 @@ local net: netplay.Session -- hosting or joined
 local headless: server.Server -- with --server: the server and nothing else
 local port = server.PORT
 local lobby_cursor = 1 -- on the lobby screen, which home is picked
+local pointer: bc.XY -- where the mouse moved to on screen, until the aim follows it
 
 local function effect(g: Game, i: integer, text: string, hex: string, life: number)
    if g.quiet then return end
@@ -378,13 +379,28 @@ end
 local function seat_action(g: Game, seat: controls.Seat, action: controls.Action)
    if g.over then return end
    if g.online and (action == "fire" or (action == "flick" and flick_fires)) then
-      -- Over the network firing now is a vote: see the README.
+      -- Over the network firing now is a vote: see the README. It may fire
+      -- at once, so the server needs the aim as it is now.
+      netplay.aims(net, g.state, g.seats)
       local ready = net.c.game and net.c.game.ready[seat.player]
       client.ready(net.c, seat.player, action == "flick" or not ready)
    elseif action == "fire" or (action == "flick" and flick_fires) then
       skip_ahead(g, seat.player)
    else
       controls.act(g.state, seat, action)
+   end
+end
+
+--- If the mouse has moved, aim the keyboard's seat where it points. The mouse
+--- can move many times a frame, so this is done once, before anything needs
+--- the aim.
+local function follow_pointer(g: Game)
+   if not pointer then return end
+   local at = draw.lattice(view, pointer.x, pointer.y)
+   pointer = nil
+   if g.over then return end
+   for _, seat in ipairs(g.seats) do
+      if seat.kind == "keys" then controls.point_at(g.state, seat, at) end
    end
 end
 
@@ -414,6 +430,7 @@ function love.update(dt: number)
       if g.effects[i].life <= 0 then table.remove(g.effects, i) end
    end
 
+   follow_pointer(g)
    for _, seat in ipairs(g.seats) do
       for _, action in ipairs(controls.repeats(seat, dt)) do seat_action(g, seat, action) end
    end
@@ -889,6 +906,7 @@ function love.keypressed(key: string)
    local seat = seat_of(g, "keys")
    local action = controls.key_action(key)
    if seat and action then
+      follow_pointer(g)
       seat_action(g, seat, action)
       controls.hold(seat, action)
    elseif g.online then
@@ -910,6 +928,28 @@ function love.keyreleased(key: string)
    if menu or not game then return end
    local seat = seat_of(game, "keys")
    if seat then controls.release(seat, controls.key_action(key)) end
+end
+
+--- The mouse plays the keyboard's seat: it aims, its wheel rotates and a
+--- left click fires.
+local function mouse_action(action: controls.Action)
+   if menu or not game or not action then return end
+   local seat = seat_of(game, "keys")
+   if not seat then return end
+   follow_pointer(game)
+   seat_action(game, seat, action)
+end
+
+function love.mousemoved(x: number, y: number)
+   if game and not menu then pointer = { x = x, y = y } end
+end
+
+function love.mousepressed(_x: number, _y: number, button: integer)
+   if button == 1 then mouse_action("fire") end
+end
+
+function love.wheelmoved(_x: number, y: number)
+   mouse_action(controls.wheel_action(y))
 end
 
 function love.gamepadpressed(pad: love.Joystick, button: string)

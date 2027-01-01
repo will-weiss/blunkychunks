@@ -88,6 +88,13 @@ local record board
       h: integer -- largest dy
    end
 
+   --- Anywhere on the board, in fractional Eisenstein coordinates: where the
+   --- mouse points. Never the rules' business.
+   record Point
+      a: number
+      b: number
+   end
+
    --- Where a Shape's anchor goes.
    record Spot
       x: integer
@@ -156,7 +163,7 @@ board.PLAYERS = {
 board.HEADING_NAMES = { "E", "SE", "SW", "W", "NW", "NE" }
 
 --- The same six headings as the shortest orientation-keeping Eisenstein
---- translations. Only tests and drawing use these; the rules use `step`.
+--- translations. Only tests, drawing and the mouse use these; the rules use `step`.
 board.STEPS = {
    { a = 1, b = 2 }, { a = 2, b = 1 }, { a = 1, b = -1 },
    { a = -1, b = -2 }, { a = -2, b = -1 }, { a = -1, b = 1 },
@@ -186,6 +193,13 @@ end
 function board.point(a: integer, b: integer, side: number): XY
    local p = bc.centroid(a, b, side)
    return { x = p.x, y = p.y - origin_shift(side) }
+end
+
+--- The other way, for pointing at the board: where a board space point falls
+--- in Eisenstein coordinates, as fractions.
+function board.lattice(p: XY, side: number): board.Point
+   local b = 2 * p.x / side
+   return { a = (p.y + origin_shift(side)) * SQRT3 / side + b / 2, b = b }
 end
 
 --- A cell's centroid in board space.

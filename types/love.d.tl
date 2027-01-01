@@ -87,6 +87,9 @@ global record love
    textinput: function(string)
    quit: function(): boolean
    keyreleased: function(string)
+   mousemoved: function(number, number)
+   mousepressed: function(number, number, integer)
+   wheelmoved: function(number, number)
    gamepadpressed: function(Joystick, string)
    gamepadreleased: function(Joystick, string)
    gamepadaxis: function(Joystick, string, number)

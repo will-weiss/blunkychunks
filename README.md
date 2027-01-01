@@ -191,6 +191,12 @@ The game is written in Teal and runs in LÖVE 11.4.
 | `make images`                 | redraw the figures in this README                      |
 | `make dist`                   | package standalone builds for macOS, Windows and Linux into `dist/` (`make mac`, `windows`, `linux` or `love` for one) |
 
+| Mouse              | Does                                |
+| ------------------ | ----------------------------------- |
+| move               | aim at the cursor (see below)       |
+| wheel              | rotate: forward turns left, back turns right |
+| left click         | fire now, as `Space` does           |
+
 | Key                | Does                                |
 | ------------------ | ----------------------------------- |
 | `Z` / `C`          | take the chunk on the left / right of your queue |
@@ -243,6 +249,17 @@ the other side, so the three cycle round. Nobody else's bank is shown.
 | `Start` / `Back`     | join / leave                         |
 
 Holding a slide (on the keyboard or the D-pad), or `Q` / `E`, keeps it going.
+
+The mouse and keyboard play the same home. Moving the mouse slides the chunk
+along your back wall so that, fired, its centre goes to or through the cursor.
+It keeps the heading you're on for as long as some shot along it gets there
+(within half a triangle's side), and only changes heading when none does. Your
+last shot on its way out of your home doesn't count: the aim keeps its heading
+and moves into place once the way is clear. Where no heading gets to the
+cursor, it keeps its heading and goes as near as it can. The chunk goes on
+following the cursor as you rotate it, take another from your queue or fire.
+`↑` `↓` and `Tab` go to the next heading that also gets to the cursor. Sliding
+with the keys takes over until the mouse next moves.
 
 The left stick places and fires. It is read as the board is drawn, so for
 Player 1 down is towards their home and up is across the board; for the
