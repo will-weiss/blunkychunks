@@ -154,6 +154,12 @@ function draw.screen(v: View, p: XY): number, number
    return v.cx + x, v.cy + y
 end
 
+--- Screen -> Eisenstein coordinates, for the mouse.
+function draw.lattice(v: View, x: number, y: number): board.Point
+   local bx, by = turn(-v.turn, x - v.cx, y - v.cy)
+   return board.lattice({ x = bx, y = by }, v.side)
+end
+
 --- Draw in board space until `leave`: the origin at the board's centre,
 --- turned as the board is drawn.
 local function enter(v: View)

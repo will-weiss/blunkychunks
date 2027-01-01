@@ -445,9 +445,12 @@ end
 
 --- Every anchor where `shape` is a legal placement for player `p`: wholly in
 --- their home, on free cells, with some triangle touching their back wall.
-function sim.placements(state: State, p: integer, shape: board.Shape): {board.Spot}
+--- `through` counts cells under chunks in flight as free: where it could go
+--- once they've passed.
+function sim.placements(state: State, p: integer, shape: board.Shape, through?: boolean): {board.Spot}
    local B = state.board
    local kind, touch, occ, w = B.kind, B.touch, state.occ, B.w
+   local by_id = state.by_id
    local box = B.box[p]
    local out: {board.Spot} = {}
    -- Anchors have even x. The home's box sits at least two columns in from
@@ -458,7 +461,7 @@ function sim.placements(state: State, p: integer, shape: board.Shape): {board.Sp
          local ok, touching = true, false
          for _, o in ipairs(shape.cells) do
             local i = (y + o.dy - 1) * w + x + o.dx
-            if kind[i] ~= p or occ[i] ~= 0 then
+            if kind[i] ~= p or (occ[i] ~= 0 and not (through and by_id[occ[i]].flying)) then
                ok = false
                break
             end

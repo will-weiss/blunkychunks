@@ -409,6 +409,171 @@ function T.the_right_stick_dials_rotations_from_where_it_is_pushed()
    A.eq(#controls.dial_actions(seat, "leftx", 1.0), 0, "the left stick doesn't dial")
 end
 
+--- How far a shot of `cells` on board heading `h` passes from `at`, in
+--- triangle sides, measured in drawn space as an oracle for the lattice maths.
+local function passes(B: board.Board, cells: {board.Tri}, h: integer, at: bc.XY): number
+   local x, y = 0.0, 0.0
+   for _, t in ipairs(cells) do
+      local c = board.centroid(B.a[t.i], B.b[t.i], 1)
+      x, y = x + c.x / #cells, y + c.y / #cells
+   end
+   local t = math.rad(60 * (h - 1))
+   local dx, dy = at.x - x, at.y - y
+   local ahead = dx * math.cos(t) + dy * math.sin(t)
+   if ahead < 0 then return math.sqrt(dx * dx + dy * dy) end
+   return math.abs(dx * math.sin(t) - dy * math.cos(t))
+end
+
+--- Can player p's aim, as rotated, pass within half a side of `at` on their heading `n`?
+local function reachable(s: sim.State, seat: controls.Seat, n: integer, at: bc.XY): boolean
+   local B, p = s.board, seat.player
+   local h = board.HEADINGS[p][n]
+   for _, spot in ipairs(sim.placements(s, p, seat.aim.shape)) do
+      local cells = board.place(B, seat.aim.shape, spot.x, spot.y)
+      if not sim.friendly(s, p, cells, h) and passes(B, cells, h, at) <= 0.5 + 1e-6 then return true end
+   end
+   return false
+end
+
+local function point_at(s: sim.State, seat: controls.Seat, at: bc.XY)
+   controls.point_at(s, seat, board.lattice(at, 1))
+end
+
+--- The first middle triangle's centroid where `ok` holds for the seat, if any.
+local function find_middle(s: sim.State, ok: function(bc.XY): boolean): bc.XY
+   local B = s.board
+   for _, i in ipairs(B.cells) do
+      if B.kind[i] == board.MIDDLE then
+         local at = board.centroid(B.a[i], B.b[i], 1)
+         if ok(at) then return at end
+      end
+   end
+   return nil
+end
+
+function T.the_cursor_keeps_the_heading_if_it_reaches_and_changes_it_if_not()
+   local s = fresh()
+   local B = s.board
+   local kept, changed = 0, 0
+   for p = 1, 3 do
+      local seat = controls.human(s, p, "keys")
+      local aim = seat.aim
+      for turn = 0, 5 do
+         for n = 1, 3 do
+            for _, i in ipairs(B.cells) do
+               if B.kind[i] == board.MIDDLE then
+                  aim.turn, aim.prefer, aim.cursor = turn, n, nil
+                  controls.update(s, seat)
+                  local at = board.centroid(B.a[i], B.b[i], 1)
+                  local can = { reachable(s, seat, 1, at), reachable(s, seat, 2, at), reachable(s, seat, 3, at) }
+                  point_at(s, seat, at)
+                  if can[n] then
+                     A.eq(aim.heading, n, "kept the heading")
+                     kept = kept + 1
+                  elseif can[1] or can[2] or can[3] then
+                     A.truthy(can[aim.heading], "changed to a heading that reaches")
+                     changed = changed + 1
+                  end
+                  if can[1] or can[2] or can[3] then
+                     A.truthy(passes(B, aim.cells, controls.heading(seat), at) <= 0.5 + 1e-6, "through the cursor")
+                  end
+                  A.truthy(sim.legal(s, p, controls.shot(s, seat).cells), "a legal shot")
+                  A.eq(controls.shot(s, seat).heading, controls.heading(seat), "fires the heading shown")
+               end
+            end
+         end
+      end
+   end
+   A.truthy(kept > 0 and changed > 0, "both happened")
+end
+
+function T.rotating_keeps_the_aim_through_the_cursor()
+   local s = fresh()
+   local seat = controls.human(s, 1, "keys")
+   local at = board.point(1, 0, 1) -- the board's centre
+   point_at(s, seat, at)
+   for _ = 1, 6 do
+      controls.act(s, seat, controls.wheel_action(1))
+      if reachable(s, seat, seat.aim.heading, at) then
+         A.truthy(passes(s.board, seat.aim.cells, controls.heading(seat), at) <= 0.5 + 1e-6, "still through it")
+      end
+   end
+   A.eq(seat.aim.turn, 0, "six notches is all the way round")
+end
+
+function T.the_wheel_rotates_left_forward_and_right_back()
+   A.eq(controls.wheel_action(1), "turn_ccw", "forward")
+   A.eq(controls.wheel_action(-1), "turn_cw", "back")
+   A.eq(controls.wheel_action(3), "turn_ccw", "however hard")
+   A.eq(controls.wheel_action(0), nil, "sideways does nothing")
+end
+
+function T.sliding_takes_over_from_the_cursor_until_it_moves()
+   local s = fresh()
+   local seat = controls.human(s, 1, "keys")
+   local at = board.point(1, 0, 1)
+   point_at(s, seat, at)
+   local aimed = seat.aim.pick
+   controls.act(s, seat, "right")
+   controls.update(s, seat)
+   A.eq(seat.aim.pick, aimed + 1, "slid, and stayed as the board moved")
+   point_at(s, seat, at)
+   A.truthy(passes(s.board, seat.aim.cells, controls.heading(seat), at) <= 0.5 + 1e-6, "back through the cursor")
+end
+
+function T.changing_heading_swings_round_the_cursor()
+   local s = fresh()
+   local seat = controls.human(s, 1, "keys")
+   local at = find_middle(s, function(at: bc.XY): boolean
+      return reachable(s, seat, 2, at) and reachable(s, seat, 3, at)
+   end)
+   A.truthy(at, "somewhere both headings reach")
+   point_at(s, seat, at)
+   A.eq(seat.aim.heading, 2, "straight across first")
+   controls.act(s, seat, "heading_next")
+   A.eq(seat.aim.heading, 3, "then the side heading")
+   A.truthy(passes(s.board, seat.aim.cells, controls.heading(seat), at) <= 0.5 + 1e-6, "still through the cursor")
+   point_at(s, seat, at)
+   A.eq(seat.aim.heading, 3, "and it stays on it")
+end
+
+function T.your_own_shot_leaving_doesnt_knock_you_off_your_heading()
+   -- Everywhere in the middle, firing and then moving the mouse there with
+   -- your last chunk still in the way keeps any heading that will reach.
+   local B = board.new(6, 5)
+   local blocked = 0
+   for _, i in ipairs(B.cells) do
+      if B.kind[i] == board.MIDDLE then
+         local s = sim.new(B, 6, bc.seeded_random(3))
+         local seat = controls.human(s, 1, "keys")
+         local at = board.centroid(B.a[i], B.b[i], 1)
+         point_at(s, seat, at)
+         local r = sim.lock_in(s, 1, controls.shot(s, seat))
+         controls.fired(s, seat, r)
+         seat.aim.cursor, seat.aim.prefer = nil, 2
+         controls.update(s, seat)
+         local empty = sim.new(B, 6, bc.seeded_random(3))
+         empty.players[1].bank = s.players[1].bank
+         if reachable(empty, seat, 2, at) then
+            if not reachable(s, seat, 2, at) then blocked = blocked + 1 end
+            point_at(s, seat, at)
+            A.eq(seat.aim.prefer, 2, "held the heading")
+            A.truthy(sim.legal(s, 1, controls.shot(s, seat).cells), "with a legal shot meanwhile")
+         end
+      end
+   end
+   A.truthy(blocked > 0, "the last chunk was in the way somewhere")
+end
+
+function T.lattice_undoes_point()
+   for a = -5, 5 do
+      for b = -5, 5 do
+         local at = board.lattice(board.point(a, b, 17), 17)
+         A.truthy(math.abs(at.a - a) < 1e-9 and math.abs(at.b - b) < 1e-9, "there and back")
+      end
+   end
+end
+
 function T.every_controller_has_a_legend()
    for _, kind in ipairs({ "keys", "pad" } as {controls.Kind}) do
       A.truthy(#controls.legend(kind) > 0, kind .. " legend")
